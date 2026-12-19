@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://duycadtools-store.pages.dev/sitemap.xml
