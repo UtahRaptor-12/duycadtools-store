@@ -8,6 +8,7 @@
   <title>DuyCadTools Store — Tool AutoCAD LT, AutoLISP &amp; Add-in Autodesk Inventor Chuyên Nghiệp</title>
   <meta name="description" content="Cửa hàng công cụ tự động hóa AutoCAD / AutoCAD LT (AutoLISP, Khai triển Tole, Thống kê Block, In PDF hàng loạt) và Add-in Autodesk Inventor (Auto-BOM Excel, Batch DXF/STEP, Băng tải). Cấp License Key tự động." />
   <meta name="keywords" content="tool autocad, autolisp, autocad lt, khai trien tole, thong ke block, in pdf hang loat autocad, add-in inventor, ilogic inventor, auto bom excel, duycadtools" />
+  <meta name="google-site-verification" content="202IzNnU8GspwPzk5YoCFPRIN5RL_EPbuAnPwBhhjaE" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <link rel="canonical" href="https://duycadtools-store.pages.dev/" />
   <meta property="og:type" content="website" />
@@ -1075,13 +1076,13 @@ service cloud.firestore {
       // 1. CẤU HÌNH FIREBASE & ADMIN EMAIL (Điền thông số thật khi deploy Cloudflare Pages)
       // =========================================================================
       const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyA4gwgB2c3X0UXsJ7d2RumI_5BNzih8iUw",
-  authDomain: "duycadtools-store.firebaseapp.com",
-  projectId: "duycadtools-store",
-  storageBucket: "duycadtools-store.firebasestorage.app",
-  messagingSenderId: "125554274040",
-  appId: "1:125554274040:web:a20b91c00592432a96150d"
-};
+        apiKey: "AIzaSyA4gwgB2c3X0UXsJ7d2RumI_5BNzih8iUw",
+        authDomain: "duycadtools-store.firebaseapp.com",
+        projectId: "duycadtools-store",
+        storageBucket: "duycadtools-store.firebasestorage.app",
+        messagingSenderId: "125554274040",
+        appId: "1:125554274040:web:a20b91c00592432a96150d"
+      };
       const ADMIN_EMAILS = ['ngocduy200199@gmail.com']; // Gmail Admin thật (bắt buộc đăng nhập Google Auth)
 
       const USE_FIREBASE = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId && typeof firebase !== 'undefined');
@@ -3013,9 +3014,28 @@ service cloud.firestore {
           const now = new Date();
           const dateStr = now.toLocaleDateString('vi-VN') + ' ' + now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 
+          const { subtotal, discount } = computeCartTotals();
+          const payMethodEl = document.querySelector('input[name="payMethod"]:checked');
+          const payMethod = payMethodEl ? payMethodEl.value : 'vietqr';
           const newOrder = {
             id: 'ORD-' + now.getFullYear() + '-' + Math.floor(1000 + Math.random() * 9000),
             uid: state.currentUser.uid,
+            buyer: {
+              uid: state.currentUser.uid,
+              email,
+              displayName: name
+            },
+            pricing: {
+              subtotal,
+              discountAmount: discount,
+              total,
+              currency: 'VND'
+            },
+            payment: {
+              method: payMethod,
+              status: 'pending',
+              createdAt: now.toISOString()
+            },
             createdAt: Date.now(),
             date: dateStr,
             customerName: name,
@@ -3302,21 +3322,70 @@ service cloud.firestore {
         });
       }
 
+      async function loadFromFirestore() {
+        if (!USE_FIREBASE || !fbDb) return;
+        try {
+          const settingsSnap = await fbDb.collection('siteSettings').doc('global').get();
+          if (settingsSnap.exists) {
+            const d = settingsSnap.data();
+            if (d.brand) {
+              state.settings = { ...DEFAULT_SETTINGS, ...d.brand };
+              saveState(STORAGE_KEYS.settings, state.settings);
+              applyBrandingSettings();
+            }
+            if (Array.isArray(d.promoCodes)) {
+              state.promos = d.promoCodes;
+              saveState(STORAGE_KEYS.promos, state.promos);
+            }
+          }
+          const prodSnap = await fbDb.collection('products').get();
+          if (!prodSnap.empty) {
+            state.products = prodSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            saveState(STORAGE_KEYS.products, state.products);
+            renderStore();
+          }
+        } catch (err) {
+          // Fallback silently to local cache if offline or rules not yet seeded
+        }
+      }
+
+      async function loadOrdersFromFirestore() {
+        if (!USE_FIREBASE || !fbDb || !state.currentUser) return;
+        try {
+          const q = isAdminUser()
+            ? fbDb.collection('orders').get()
+            : fbDb.collection('orders').where('buyer.uid', '==', state.currentUser.uid).get();
+          const snap = await q;
+          if (!snap.empty) {
+            state.orders = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            saveState(STORAGE_KEYS.orders, state.orders);
+            if (state.view === 'account') renderAccount();
+            if (state.view === 'admin') renderAdmin();
+          }
+        } catch (err) { /* ignore */ }
+      }
+
       // Initialize
       initEvents();
       if (USE_FIREBASE && fbAuth) {
-        fbAuth.getRedirectResult().then(res => {
-          if (res && res.user) {
-            completeSignIn({
-              uid: res.user.uid,
-              displayName: res.user.displayName || res.user.email,
-              email: res.user.email,
-              emailVerified: Boolean(res.user.emailVerified),
-              provider: res.user.providerData?.[0]?.providerId || 'google.com'
-            });
+        fbAuth.getRedirectResult().catch(() => {});
+        fbAuth.onAuthStateChanged(user => {
+          if (user) {
+            state.currentUser = {
+              uid: user.uid,
+              displayName: user.displayName || user.email,
+              email: user.email,
+              emailVerified: Boolean(user.emailVerified),
+              provider: user.providerData?.[0]?.providerId || 'password'
+            };
+            saveState(STORAGE_KEYS.user, state.currentUser);
+            updateAuthUI();
+            loadOrdersFromFirestore();
           }
-        }).catch(() => {});
+        });
       }
+      loadFromFirestore();
       recordPageVisit();
       applyBrandingSettings();
       updateAuthUI();
